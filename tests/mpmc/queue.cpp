@@ -1,5 +1,7 @@
-#include <algorithm>
+#include <barrier>
+#include <cstdint>
 #include <math.h>
+#include <thread>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -21,20 +23,23 @@ TEST_CASE("mpmc::Queue - Write to empty and read back",
 TEST_CASE("mpmc::Queue - Read empty", "[mpmc_q_read_empty]") {
     lockfree::mpmc::Queue<uint8_t, 16> queue;
 
-    uint8_t read = 0;
+    uint8_t read = 42;
     bool const pop_success = queue.Pop(read);
     REQUIRE(!pop_success);
+    REQUIRE(read == 42);
 }
 
 TEST_CASE("mpmc::Queue - Write full", "[mpmc_q_write_full]") {
     lockfree::mpmc::Queue<uint8_t, 4> queue;
 
-    bool push_success = queue.Push(1U);
-    push_success = queue.Push(1U);
-    push_success = queue.Push(2U);
-    push_success = queue.Push(3U);
-    push_success = queue.Push(6U);
-    REQUIRE(!push_success);
+    for (uint8_t i = 0; i < 4; ++i) {
+        REQUIRE(queue.Push(i));
+    }
+    REQUIRE_FALSE(queue.Push(6U));
+    for (uint8_t i = 0; i < 4; ++i) {
+        REQUIRE(queue.Pop() == i);
+    }
+    REQUIRE_FALSE(queue.Pop());
 }
 
 TEST_CASE("mpmc::Queue - Write multiple to empty and read back",
@@ -88,4 +93,76 @@ TEST_CASE("mpmc::Queue - Optional API", "[mpmc_q_optional_api]") {
     queue.Push(-1024);
 
     REQUIRE(queue.Pop() == -1024);
+}
+
+TEST_CASE("mpmc::Queue - Concurrent fill and drain", "[mpmc_q_multithread]") {
+    lockfree::mpmc::Queue<int, 4> queue;
+    std::barrier phase(2);
+    size_t written[2] = {};
+    size_t read[2] = {};
+
+    // Both producers must stop before either starts consuming, and vice versa.
+    auto transfer = [&](size_t id) {
+        for (size_t i = 0; i < TEST_MT_TRANSFER_CNT; ++i) {
+            while (queue.Push(42)) {
+                ++written[id];
+            }
+            phase.arrive_and_wait();
+
+            while (queue.Pop()) {
+                ++read[id];
+            }
+            phase.arrive_and_wait();
+        }
+    };
+
+    std::thread first(transfer, 0);
+    std::thread second(transfer, 1);
+    first.join();
+    second.join();
+    REQUIRE(written[0] + written[1] == 4U * TEST_MT_TRANSFER_CNT);
+    REQUIRE(read[0] + read[1] == 4U * TEST_MT_TRANSFER_CNT);
+}
+
+TEST_CASE("mpmc::Queue - Multithreaded read/write", "[mpmc_q_multithread]") {
+    struct Element {
+        size_t sequence;
+        size_t producer;
+    };
+    lockfree::mpmc::Queue<Element, 4> queue;
+    REQUIRE(queue.Push({0, 0}));
+    REQUIRE(queue.Push({0, 1}));
+
+    // Each round starts with two elements and two free slots. Both pushes
+    // and both pops must succeed, regardless of their ordering.
+    std::barrier round(2);
+    bool success[2] = {true, true};
+    Element read[2] = {};
+    auto transfer = [&](size_t id) {
+        for (size_t i = 0; i < TEST_MT_TRANSFER_CNT; ++i) {
+            const bool push_success = queue.Push({i + 1, id});
+            const bool pop_success = queue.Pop(read[id]);
+            round.arrive_and_wait();
+
+            // Both reads must come from the previous round, one per producer.
+            if (!push_success || !pop_success || read[id].sequence != i ||
+                read[0].producer == read[1].producer) {
+                success[id] = false;
+            }
+            round.arrive_and_wait();
+        }
+    };
+
+    std::thread first(transfer, 0);
+    std::thread second(transfer, 1);
+    first.join();
+    second.join();
+    REQUIRE(success[0]);
+    REQUIRE(success[1]);
+    REQUIRE(queue.Pop(read[0]));
+    REQUIRE(queue.Pop(read[1]));
+    REQUIRE(read[0].sequence == TEST_MT_TRANSFER_CNT);
+    REQUIRE(read[1].sequence == TEST_MT_TRANSFER_CNT);
+    REQUIRE(read[0].producer != read[1].producer);
+    REQUIRE_FALSE(queue.Pop());
 }

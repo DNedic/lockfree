@@ -90,40 +90,33 @@ template <typename T, size_t size> class Queue {
 
     /*********************** PRIVATE TYPES ************************/
   private:
-    struct Slot {
-        T val;
-        /**
-         * Counts all pushes and pops performed on this slot.
-         * Parity encodes the current state, while the value encodes the
-         * revolution:
-         * Even (2*R) - equal pushes and pops (R each) - EMPTY,
-         * ready for the R-th push.
-         * Odd  (2*R+1) - one more push than pop - FULL, ready for the
-         * R-th pop.
-         */
-        std::atomic_size_t access_count;
-#if LOCKFREE_CACHE_COHERENT
-        unsigned char padding[LOCKFREE_CACHELINE_LENGTH];
-#endif
+    /* Each slot stores revolution_count * size + index in one atomic
+     * value. Division by size gives the revolution, modulo gives the index. */
+    class IndexQueue {
+      public:
+        enum class Initial { Full, Empty };
+        explicit IndexQueue(Initial initial);
+        void Push(size_t index);
+        bool Pop(size_t &index);
 
-        Slot() : access_count(0U) {}
+      private:
+        std::atomic_size_t _data[size];
+        std::atomic_size_t _r_count; /**< Read monotonic counter */
+#if LOCKFREE_CACHE_COHERENT
+        unsigned char _read_padding[LOCKFREE_CACHELINE_LENGTH];
+#endif
+        std::atomic_size_t _w_count; /**< Write monotonic counter */
+#if LOCKFREE_CACHE_COHERENT
+        unsigned char _write_padding[LOCKFREE_CACHELINE_LENGTH];
+#endif
     };
 
     /********************** PRIVATE MEMBERS ***********************/
   private:
-    /* Clips access_count / 2 to the same range as revolution_count,
-     * keeping the our_turn check correct through counter wrap-around. */
-    static constexpr size_t _revolution_mask = ~size_t(0) / size;
-
-    Slot _data[size];            /**< Data array */
-    std::atomic_size_t _r_count; /**< Read monotonic counter */
-#if LOCKFREE_CACHE_COHERENT
-    unsigned char _read_padding[LOCKFREE_CACHELINE_LENGTH];
-#endif
-    std::atomic_size_t _w_count; /**< Write monotonic counter */
-#if LOCKFREE_CACHE_COHERENT
-    unsigned char _write_padding[LOCKFREE_CACHELINE_LENGTH];
-#endif
+    T _data[size]; /**< Data array */
+    /* Each index is free, held by a push or pop, or ready to read. */
+    IndexQueue _free_indices;
+    IndexQueue _ready_indices;
 };
 
 } /* namespace mpmc */

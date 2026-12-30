@@ -77,3 +77,22 @@ TEST_CASE("mpmc::PriorityQueue - Optional API", "[mpmc_pq_optional_api]") {
     auto const read = queue.Pop();
     REQUIRE(read == -1024);
 }
+
+TEST_CASE("mpmc::PriorityQueue - Capacity and FIFO order per priority",
+          "[mpmc_pq_capacity]") {
+    lockfree::mpmc::PriorityQueue<int, 4, 2> queue;
+    for (int revolution = 0; revolution < 4; ++revolution) {
+        for (int i = 0; i < 4; ++i) {
+            REQUIRE(queue.Push(i, 0));
+        }
+        REQUIRE_FALSE(queue.Push(99, 0));
+        REQUIRE(queue.Push(10, 1));
+        REQUIRE(queue.Pop() == 10);
+        for (int i = 0; i < 4; ++i) {
+            REQUIRE(queue.Pop() == i);
+        }
+        int item = 42;
+        REQUIRE_FALSE(queue.Pop(item));
+        REQUIRE(item == 42);
+    }
+}
