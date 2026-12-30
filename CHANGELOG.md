@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.0.2
+- Fixed stale-position failures and indefinite retries after preemption in `mpmc::Queue` and `mpmc::PriorityQueue`. Overlapping pushes enter FIFO order when published. The new implementation uses more atomic operations per transfer, which can reduce throughput.
+- Other threads can continue using the remaining slots if an MPMC producer or consumer stops mid-copy. If the thread terminates while holding a slot, the queue permanently loses that slot.
+- Replaced cacheline alignment with padding to reduce false sharing in dynamically allocated objects on pre-C++17 builds.
+- Fixed undefined behavior in zero-length `spsc::RingBuf` operations. `Write`, `Read` and `Peek` now succeed without accessing the supplied buffer when the count is zero.
+- **Rebuild all users** because MPMC and padded SPSC object layouts have changed. Check fixed memory budgets, especially for MPMC queues with padding disabled. The public API and capacity requirements are unchanged.
+
 ## 3.0.1
 - Fixed `LOCKFREE_CACHE_COHERENT` being silently ignored: the variable's value wasn't forwarded to the compiler, so `-DLOCKFREE_CACHE_COHERENT=false` had no effect and cacheline padding was always enabled
 - **Important**: `LOCKFREE_CACHE_COHERENT` and `LOCKFREE_CACHELINE_LENGTH` are now sourced exclusively from CMake; non-CMake builds must define both macros themselves and will fail to compile with an `#error` if either is missing
